@@ -47,7 +47,18 @@ enum StructureType
     Trail_Ruins,
     Trial_Chambers,
     Abandoned_Camp,
+    Fossil_Coal,
+    Fossil_Diamond,
+    Fossil_N,
     FEATURE_NUM
+};
+
+
+enum RNGType
+{
+    BEDROCK_RANDOM   = 0,
+    JAVA_RANDOM      = 1,
+    XOROSHIRO_RANDOM = 2
 };
 
 
@@ -60,6 +71,7 @@ STRUCT(StructureConfig)
     uint8_t structType;
     int8_t  dim;
     float   rarity;
+    uint8_t rngType;
 };
 
 
@@ -87,6 +99,7 @@ STRUCT(StructureVariant)
     uint8_t large       :1; // large ocean ruin
     uint8_t cluster     :1; // has cluster of ocean ruin
     uint8_t secret      :1; // camp secret chest
+    uint8_t ghast       :1; // nether fossil with a dried ghast
     float_t thick;          // ravine thickness
     float_t yaw;            // ravine yaw
     float_t pitch;          // ravine pitch
@@ -106,7 +119,7 @@ STRUCT(Piece)
     Pos3 pos;           // position
     BB bb;              // bounding box limits
     uint8_t rot;        // rotation
-    int8_t depth;
+    int32_t depth;
     int8_t type;
     Piece *next;
 };
@@ -263,6 +276,14 @@ int getGeodes(int mc, uint64_t seed, int chunkX, int chunkZ,
 int getLavaLakes(int mc, uint64_t seed, int chunkX, int chunkZ,
         int chunkW, int chunkH, Pos *out, int nout, int isDesert);
 
+/* Finds a fossil structure in the given chunk.
+ * The fossil variant is returned in 'r' and the Y-level is written
+ */
+int fossilAt(StructureVariant *r, StructureConfig sc, int mc, uint64_t seed, 
+        int cx, int cz, int *ruleY);
+int netherFossilY(int mc, uint64_t seed, int bx0, int bz0,
+        const StructureVariant *sv, int ruleY);
+
 // not exacly a structure
 static inline ATTR(const)
 int isSlimeChunk(int chunkX, int chunkZ)
@@ -394,6 +415,12 @@ uint64_t chunkGenerateRnd(uint64_t worldSeed, int chunkX, int chunkZ)
 int getVariant(StructureVariant *sv, int structType, int mc, uint64_t seed,
         int blockX, int blockZ, int biomeID);
 
+/* Columns of the template of a village (jigsaw), ancient city or end city piece that hold blocks, seen
+ * from above: sz rows of sx chars ('#' = block) in template-local coordinates, which go to
+ * the world by the rotation of the piece around p->pos. NULL if the template is unknown.
+ */
+const char *getPieceFootprint(int structType, const Piece *p, int *sx, int *sz);
+
 /* Generate the structure pieces of an End City. This pieces buffer should be
  * large enough to hold END_CITY_PIECES_MAX elements.
  * @pieces          : output buffer
@@ -456,7 +483,7 @@ STRUCT(StrongholdPortalFrame)
 {
     Pos3 pos;
     int frameId;
-    uint8_t hasEye;
+    int8_t hasEye;
 };
 
 STRUCT(StrongholdLayout)
@@ -476,6 +503,14 @@ int getStrongholdLayout(StrongholdLayout *sh, int mc, uint64_t seed, int chunkX,
  */
 int getStrongholdPortalFrames(StrongholdPortalFrame *frames,
         const StrongholdLayout *sh);
+
+/* Same as getStrongholdPortalFrames, but for versions before 26.50 it marks
+ * frames as unknown (hasEye = -1) when a village piece intersects the frame's
+ * chunk. Before 26.50 the village and stronghold share the chunk RNG, and the
+ * number of village draws depends on the chunk generation order.
+ */
+int getStrongholdPortalFramesG(StrongholdPortalFrame *frames,
+        const StrongholdLayout *sh, Generator *g);
 
 /* Generate the structure pieces of a Nether Fortress. The maximum number of
  * pieces that are generated is limited to 'n'. A buffer length of around 400
@@ -573,13 +608,18 @@ int addTunnel(Piece *list, uint32_t tunnelSeed,
 
 int getEndGatewayPos(uint64_t seed, EndNoise en, SurfaceNoise sn, int chunkX, int chunkZ, Pos *pos);
 
+int getEndGatewayPos3(uint64_t seed, const EndNoise *en, const SurfaceNoise *sn,
+    int chunkX, int chunkZ, Pos3 *pos);
+
 /* Find the 20 fixed inner positions where End Gateways generate upon defeating
  * the Dragon. The positions are written to 'src' in generation order.
  */
 void getFixedEndGateways(int mc, uint64_t seed, Pos src[20]);
 
-/* Get the outer linked Gateway destination for an inner source Gateway.
- * (mc > MC_1_12)
+/* Get the outer linked Gateway for an inner source Gateway (Bedrock:
+ * EndGatewayBlockActor::findExitPortal, findValidSpawnAround, findTallestBlock).
+ * getLinkedGatewayChunk() returns the chunk of the exit point (written to dst);
+ * getLinkedGatewayPos() returns the outer gateway block (tallest block + 10).
  */
 Pos getLinkedGatewayChunk(const EndNoise *en, const SurfaceNoise *sn,
     uint64_t seed, Pos src, Pos *dst);
@@ -621,6 +661,31 @@ enum
 };
 
 int getPreVillagePieces(Piece *list, int n, uint64_t seed, int chunkX, int chunkZ);
+
+enum
+{   // Village piece types (1.11+)
+    VILLAGE_CENTER,
+    VILLAGE_STREET,
+    VILLAGE_HOUSE,
+    VILLAGE_TERMINATOR,
+    VILLAGE_DECOR,
+    VILLAGE_ANIMAL,
+    VILLAGE_PIECES_MAX = 512,
+};
+
+int getVillagePieces(Piece *list, int n, int mc, uint64_t seed, int chunkX, int chunkZ, int biomeID);
+
+enum
+{   // Ancient city piece types
+    AC_CITY_CENTER,
+    AC_ENTRANCE,
+    AC_STRUCTURES,
+    AC_WALLS,
+    AC_SCULK,
+    AC_PIECES_MAX = 512,
+};
+
+int getAncientCityPieces(Piece *list, int n, int mc, uint64_t seed, int chunkX, int chunkZ);
 
 
 //==============================================================================
@@ -884,11 +949,7 @@ Pos getFeatureChunkInRegion(StructureConfig config, uint64_t seed, int regX, int
     pos.z = nextInt(&seed, 24);
     */
     Pos pos;
-    switch(config.structType)
-    {
-    case Trail_Ruins:
-    case Trial_Chambers:
-    case Abandoned_Camp:
+    if (config.rngType == JAVA_RANDOM)
     {
     const uint64_t K = 0x5deece66dULL;
     const uint64_t M = (1ULL << 48) - 1;
@@ -913,13 +974,11 @@ Pos getFeatureChunkInRegion(StructureConfig config, uint64_t seed, int regX, int
         seed = (seed * K + b) & M;
         pos.z = (int)((r * (seed >> 17)) >> 31);
     }
-    break;
     }
-    default: // other structures
+    else { // other structures
         setRegionSeed(seed, regX, regZ, config.salt);
         pos.x = nextInt(config.chunkRange);
         pos.z = nextInt(config.chunkRange);
-        break;
     }
 
     return pos;
@@ -944,9 +1003,7 @@ static inline ATTR(const)
 Pos getLargeStructureChunkInRegion(StructureConfig config, uint64_t seed, int regX, int regZ)
 {
     Pos pos;
-    switch(config.structType)
-    {
-    case Abandoned_Camp:
+    if (config.rngType == JAVA_RANDOM)
     {
     const uint64_t K = 0x5deece66dULL;
     const uint64_t M = (1ULL << 48) - 1;
@@ -970,13 +1027,11 @@ Pos getLargeStructureChunkInRegion(StructureConfig config, uint64_t seed, int re
 
     pos.x >>= 1;
     pos.z >>= 1;
-    break;
     }
-    default: // other structures
+    else { // other structures
         setRegionSeed(seed, regX, regZ, config.salt);
         pos.x = (nextInt(config.chunkRange) + nextInt(config.chunkRange)) / 2;
         pos.z = (nextInt(config.chunkRange) + nextInt(config.chunkRange)) / 2;
-        break;
     }
 
     return pos;
@@ -1000,15 +1055,14 @@ static inline ATTR(const)
 Pos chunkToRegion(int chunkX, int chunkZ, int regionSize)
 {
     Pos p;
-    p.x = (chunkX < 0 ? chunkX - regionSize + 1 : chunkX) / regionSize;
-    p.z = (chunkZ < 0 ? chunkZ - regionSize + 1 : chunkZ) / regionSize;
+    p.x = chunkX / regionSize - (chunkX < 0 && chunkX % regionSize);
+    p.z = chunkZ / regionSize - (chunkZ < 0 && chunkZ % regionSize);
     return p;
 }
 
 // village 1.0-1.10
 static inline int regionOffset(int coord, int regionSize) {
-    int offset = coord % regionSize;
-    return (offset < 0) ? offset + regionSize : offset;
+    return ((coord % regionSize) + regionSize) % regionSize;
 }
 
 static inline ATTR(const)
@@ -1019,10 +1073,8 @@ int isVillageChunk(StructureConfig config, uint64_t seed, int chunkX, int chunkZ
     int regionX = chunkX < 0 ? chunkX - regionSize + 1 : chunkX;
     int regionZ = chunkZ < 0 ? chunkZ - regionSize + 1 : chunkZ;
     setRegionSeed(seed, regionX, regionZ, config.salt);
-    int vchunkX = nextInt(chunkRange) + chunkX - regionOffset(chunkX, regionSize);
-    if (vchunkX != chunkX) return 0;
-    int vchunkZ = nextInt(chunkRange) + chunkZ - regionOffset(chunkZ, regionSize);
-    if (vchunkZ != chunkZ) return 0;
+    if (nextInt(chunkRange) != regionOffset(chunkX, regionSize)) return 0;
+    if (nextInt(chunkRange) != regionOffset(chunkZ, regionSize)) return 0;
     return 1;
 }
 

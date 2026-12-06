@@ -46,7 +46,7 @@ static const int32_t btree263_param[][2] =
 
 static const uint64_t btree263_nodes[] =
 {
-    // Binary encoded biome parameter search tree for 26.2 snap6.
+    // Binary encoded biome parameter search tree for preview 26.30.20.
     //
     //   +-------------- If the top byte equals 0xFF, the node is a leaf and the
     //   |               second byte is the biome id, otherwise the two bytes
@@ -60,7 +60,7 @@ static const uint64_t btree263_nodes[] =
     //   | | | | | | +-- Biome parameter index for 0 (temperature)
     //   | | | | | | |
     //   v v v v v v v
-    0x0001FFFFFFFFFFFF,
+    0x0001656565656565,
     0x00021F661F021F1F,0x00031F661F021F1F,0x00041F661F081F1F,0x00054C665455175A,
     0xFF104C655455605A,0xFF104C655455485A,0xFF104C655455105A,0xFF104C8C5455605A,
     0xFF104C8C5455485A,0xFF104C8C5455105A,0x000C4C6654551F5B,0xFF104C655455725A,
