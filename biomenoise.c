@@ -11,6 +11,7 @@
 #include "tables/btree266.h"
 
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
